@@ -1,0 +1,196 @@
+"""FastAPI inference API for the Quick, Draw CNN."""
+from __future__ import annotations
+
+import base64
+import io
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import numpy as np
+import torch
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from PIL import Image
+from pydantic import BaseModel, Field
+from torch import nn
+from torch.nn import functional as F
+
+ROOT = Path(__file__).resolve().parent.parent
+WEIGHTS = ROOT / "train" / "cnn.pth"
+DATASET = ROOT / "train" / "data.npz"
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+class ConvBlock(nn.Module):
+    def __init__(self, in_channels: int, out_channels: int):
+        super().__init__()
+        self.conv = nn.Conv2d(in_channels, out_channels, 3, stride=1, padding=1)
+        self.bn = nn.BatchNorm2d(out_channels)
+        self.relu = nn.ReLU()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.relu(self.bn(self.conv(x)))
+
+
+class ConvStage(nn.Module):
+    def __init__(self, in_channels: int, out_channels: int):
+        super().__init__()
+        self.block1 = ConvBlock(in_channels, out_channels)
+        self.block2 = ConvBlock(out_channels, out_channels)
+        self.block3 = ConvBlock(out_channels, out_channels)
+        self.block4 = ConvBlock(out_channels, out_channels)
+        self.pool1 = nn.MaxPool2d(2, stride=2)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.block1(x)
+        x = self.block2(x)
+        x = self.block3(x)
+        x = self.block4(x)
+        return self.pool1(x)
+
+
+class Classifier(nn.Module):
+    def __init__(self, in_features: int, hidden_features: int, num_classes: int):
+        super().__init__()
+        self.flatten = nn.Flatten()
+        self.fc1 = nn.Linear(in_features, hidden_features)
+        self.dropout = nn.Dropout(0.25)
+        self.fc2 = nn.Linear(hidden_features, num_classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.fc2(self.dropout(self.fc1(self.flatten(x))))
+
+
+class CNNModel(nn.Module):
+    def __init__(self, num_classes: int):
+        super().__init__()
+        self.stem = ConvBlock(3, 32)
+        self.stage2 = ConvStage(32, 64)
+        self.stage3 = ConvStage(64, 96)
+        self.stage4 = ConvStage(96, 128)
+        self.adaptive_pool = nn.AdaptiveAvgPool2d((2, 2))
+        self.classifier = Classifier(128 * 2 * 2, 128, num_classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.stem(x)
+        x = self.stage2(x)
+        x = self.stage3(x)
+        x = self.stage4(x)
+        return self.classifier(self.adaptive_pool(x))
+
+
+class PredictionRequest(BaseModel):
+    image: str = Field(min_length=32, max_length=2_000_000)
+
+
+LAYERS = [
+    ("stem", "Kenarlar & çizgiler", "28×28 · 32 filtre"),
+    ("stage2", "Basit şekiller", "14×14 · 64 filtre"),
+    ("stage3", "Parça birleşimleri", "7×7 · 96 filtre"),
+    ("stage4", "Nesne ipuçları", "3×3 · 128 filtre"),
+]
+model: CNNModel | None = None
+class_names: list[str] = []
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    global model, class_names
+    if not WEIGHTS.exists():
+        raise RuntimeError(f"Model ağırlıkları bulunamadı: {WEIGHTS}")
+    if DATASET.exists():
+        with np.load(DATASET, allow_pickle=False) as dataset:
+            class_names = [str(value) for value in dataset["classes"].tolist()]
+    else:
+        class_names = ["cat", "dog", "house", "tree", "car", "bicycle", "flower", "sun", "fish", "bird", "apple", "airplane", "cup", "chair", "clock", "umbrella", "moon", "star", "guitar", "face"]
+    model = CNNModel(len(class_names))
+    state = torch.load(WEIGHTS, map_location=DEVICE, weights_only=True)
+    model.load_state_dict(state)
+    model.to(DEVICE).eval()
+    yield
+    model = None
+
+
+app = FastAPI(title="Neural Canvas API", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.get("/api/health")
+def health() -> dict[str, object]:
+    return {"status": "ok" if model is not None else "loading", "device": str(DEVICE), "classes": len(class_names)}
+
+
+def preprocess(data_url: str) -> torch.Tensor:
+    try:
+        encoded = data_url.split(",", 1)[1] if "," in data_url else data_url
+        image_bytes = base64.b64decode(encoded, validate=True)
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            grayscale = image.convert("L").resize((28, 28), Image.Resampling.BILINEAR)
+            array = np.asarray(grayscale, dtype=np.float32).copy() / 255.0
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Geçerli bir PNG çizimi gönder.") from exc
+    # Quick, Draw samples have a dark background and light strokes; match the
+    # training pipeline's grayscale conversion, tensor scaling, and normalization.
+    tensor = torch.from_numpy(array).unsqueeze(0).repeat(3, 1, 1)
+    return ((tensor - 0.5) / 0.5).unsqueeze(0).to(DEVICE)
+
+
+def feature_payload(activation: torch.Tensor, key: str, label: str, shape: str) -> dict[str, object]:
+    maps = F.interpolate(activation[:, :8], size=(8, 8), mode="bilinear", align_corners=False)[0]
+    encoded = []
+    for index, feature in enumerate(maps):
+        minimum, maximum = feature.min(), feature.max()
+        normalized = (feature - minimum) / (maximum - minimum + 1e-8)
+        encoded.append({"name": f"F{index + 1:02d}", "values": normalized.cpu().tolist()})
+    return {"name": key, "label": label, "shape": shape, "maps": encoded}
+
+
+@app.post("/api/predict")
+def predict(request: PredictionRequest) -> dict[str, object]:
+    if model is None:
+        raise HTTPException(status_code=503, detail="Model henüz yüklenmedi.")
+    image = preprocess(request.image)
+    activations: dict[str, torch.Tensor] = {}
+    handles = [
+        getattr(model, name).register_forward_hook(lambda _module, _inputs, output, layer=name: activations.__setitem__(layer, output.detach()))
+        for name, _, _ in LAYERS
+    ]
+    handles.append(model.classifier.fc1.register_forward_hook(
+        lambda _module, _inputs, output: activations.__setitem__("classifier", output.detach())
+    ))
+    start = time.perf_counter()
+    try:
+        with torch.inference_mode():
+            logits = model(image)
+            probabilities = torch.softmax(logits, dim=1)[0]
+    finally:
+        for handle in handles:
+            handle.remove()
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    top = torch.topk(probabilities, k=min(4, len(class_names)))
+    predictions = [
+        {"label": class_names[int(index)], "confidence": float(score)}
+        for score, index in zip(top.values, top.indices)
+    ]
+    best = predictions[0]
+    maps = [feature_payload(activations[key], key, label, shape) for key, label, shape in LAYERS]
+    layer_activations: dict[str, list[float]] = {}
+    for name in ("stem", "stage2", "stage3", "stage4"):
+        channels = activations[name][0].mean(dim=(-2, -1))[:8]
+        layer_activations[name] = (channels / channels.max().clamp_min(1e-8)).cpu().tolist()
+    dense = torch.sigmoid(activations["classifier"][0, :8]).cpu().tolist()
+    return {
+        "prediction": best["label"],
+        "confidence": best["confidence"],
+        "predictions": predictions,
+        "class_probabilities": probabilities.cpu().tolist(),
+        "layer_activations": {**layer_activations, "classifier": dense},
+        "feature_maps": maps,
+        "inference_ms": elapsed_ms,
+    }
