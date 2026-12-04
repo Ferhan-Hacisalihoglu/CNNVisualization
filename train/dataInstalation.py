@@ -2,10 +2,31 @@ import os
 import urllib.request
 import numpy as np
 
-CLASSES = ["cat","dog","house","tree","car","bicycle","flower","sun","fish","bird",
-           "apple","airplane","cup","chair","clock","umbrella","moon","star","guitar","face"]
+CLASSES = [
+    "apple",
+    "banana",
+    "bicycle",
+    "book",
+    "butterfly",
+    "car",
+    "cat",
+    "chair",
+    "circle",
+    "clock",
+    "cloud",
+    "cup",
+    "envelope",
+    "eyeglasses",
+    "fish",
+    "house",
+    "ladder",
+    "star",
+    "sun",
+    "umbrella",
+]
+
 BASE = "https://storage.googleapis.com/quickdraw_dataset/full/numpy_bitmap/"
-N = 4000        
+N = 2000        
 IMG = 28 * 28  
 
 def fetch_first_n(cls, n):

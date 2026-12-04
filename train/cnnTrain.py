@@ -11,33 +11,28 @@ from torchvision import transforms
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-BATCH_SIZE = 128
-IMG_SIZE = (28, 28)
+BATCH_SIZE = 1024
 LEARNING_RATE = 1e-3
-EPOCHS = 60
+EPOCHS = 100
 MODEL_PATH = "train/cnn.pth"
 
-# Test Accuracy: 92.52%
+# Test Accuracy: 93.20%
 
 # ------------------------------------------------------------------
 # data
 # ------------------------------------------------------------------
 
 def build_dataloaders():
-    normalize = transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])
+    normalize = transforms.Normalize(mean=[0.5], std=[0.5])
 
     train_transform = transforms.Compose([
-        transforms.Resize(IMG_SIZE),
         transforms.RandomHorizontalFlip(),
-        transforms.ColorJitter(brightness=0.1, contrast=0.1),
-        transforms.Grayscale(num_output_channels=3),
+        transforms.RandomAffine(degrees=15, translate=(0.1, 0.1),scale=(0.9, 1.1),fill=0),
         transforms.ToTensor(),
         normalize,
     ])
 
     test_transform = transforms.Compose([
-        transforms.Resize(IMG_SIZE),
-        transforms.Grayscale(num_output_channels=3),
         transforms.ToTensor(),
         normalize,
     ])
@@ -105,40 +100,39 @@ class ConvBlock(nn.Module):
 
 
 class ConvStage(nn.Module):
-    """4 ConvBlock arka arkaya. Ilk blok kanal sayisini degistirir, digerleri sabit tutar."""
+    """2 ConvBlock arka arkaya. Ilk blok kanal sayisini degistirir, digerleri sabit tutar."""
 
     def __init__(self, in_channels, out_channels):
         super().__init__()
         self.block1 = ConvBlock(in_channels, out_channels)
         self.block2 = ConvBlock(out_channels, out_channels)
-        self.block3 = ConvBlock(out_channels, out_channels)
-        self.block4 = ConvBlock(out_channels, out_channels)
         self.pool1 = nn.MaxPool2d(kernel_size=2, stride=2)
 
     def forward(self, x):
         x = self.block1(x)
         x = self.block2(x)
-        x = self.block3(x)
-        x = self.block4(x)
         x = self.pool1(x)
         return x
 
 
 class Classifier(nn.Module):
-    """Flatten -> FC -> Dropout -> FC"""
+    """Flatten -> FC -> ReLU -> Dropout -> FC"""
 
     def __init__(self, in_features, hidden_features, num_classes):
         super().__init__()
         self.flatten = nn.Flatten()
         self.fc1 = nn.Linear(in_features, hidden_features)
-        self.dropout = nn.Dropout(0.25)
+        self.relu = nn.ReLU()
+        self.dropout = nn.Dropout(0.3)
         self.fc2 = nn.Linear(hidden_features, num_classes)
 
     def forward(self, x):
         x = self.flatten(x)
-        x = self.dropout(self.fc1(x))
+        x = self.relu(self.fc1(x))
+        x = self.dropout(x)
         x = self.fc2(x)
         return x
+
 
 
 # ------------------------------------------------------------------
@@ -149,16 +143,14 @@ class CNNModel(nn.Module):
     def __init__(self, num_classes=20):
         super().__init__()
 
-        self.stem = ConvBlock(3, 32)
+        self.stem = ConvBlock(1, 32)
 
         self.stage2 = ConvStage(32, 64)
 
-        self.stage3 = ConvStage(64, 96)
+        self.stage3 = ConvStage(64, 128)
 
-        self.stage4 = ConvStage(96, 128)
-
-        self.adaptive_pool = nn.AdaptiveAvgPool2d((2, 2))
-        self.classifier = Classifier(128 * 2 * 2, 128, num_classes)
+        self.adaptive_pool = nn.AdaptiveAvgPool2d((7, 7))
+        self.classifier = Classifier(128 * 7 * 7, 128, num_classes)
 
     def forward(self, x):
         x = self.stem(x)
@@ -166,8 +158,6 @@ class CNNModel(nn.Module):
         x = self.stage2(x)
 
         x = self.stage3(x)
-
-        x = self.stage4(x)
 
         x = self.adaptive_pool(x)
 

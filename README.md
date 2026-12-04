@@ -1,6 +1,6 @@
 # Neural Canvas
 
-React + TypeScript drawing canvas and a FastAPI backend for the trained Quick, Draw CNN in `train/cnn.pth`. Drawing strokes are sent to the API, which returns the top class probabilities and feature maps from the model's stem and three convolutional stages.
+React + TypeScript drawing canvas and a FastAPI backend for the trained Quick, Draw CNN in `train/cnn.pth`. Drawing strokes are sent to the API, which returns the top class probabilities and feature maps from the model's stem and two convolutional stages.
 
 ## Run locally
 

@@ -38,15 +38,11 @@ class ConvStage(nn.Module):
         super().__init__()
         self.block1 = ConvBlock(in_channels, out_channels)
         self.block2 = ConvBlock(out_channels, out_channels)
-        self.block3 = ConvBlock(out_channels, out_channels)
-        self.block4 = ConvBlock(out_channels, out_channels)
         self.pool1 = nn.MaxPool2d(2, stride=2)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.block1(x)
         x = self.block2(x)
-        x = self.block3(x)
-        x = self.block4(x)
         return self.pool1(x)
 
 
@@ -55,28 +51,27 @@ class Classifier(nn.Module):
         super().__init__()
         self.flatten = nn.Flatten()
         self.fc1 = nn.Linear(in_features, hidden_features)
+        self.relu = nn.ReLU()
         self.dropout = nn.Dropout(0.25)
         self.fc2 = nn.Linear(hidden_features, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.fc2(self.dropout(self.fc1(self.flatten(x))))
+        return self.fc2(self.dropout(self.relu(self.fc1(self.flatten(x)))))
 
 
 class CNNModel(nn.Module):
     def __init__(self, num_classes: int):
         super().__init__()
-        self.stem = ConvBlock(3, 32)
+        self.stem = ConvBlock(1, 32)
         self.stage2 = ConvStage(32, 64)
-        self.stage3 = ConvStage(64, 96)
-        self.stage4 = ConvStage(96, 128)
-        self.adaptive_pool = nn.AdaptiveAvgPool2d((2, 2))
-        self.classifier = Classifier(128 * 2 * 2, 128, num_classes)
+        self.stage3 = ConvStage(64, 128)
+        self.adaptive_pool = nn.AdaptiveAvgPool2d((7, 7))
+        self.classifier = Classifier(128 * 7 * 7, 128, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.stem(x)
         x = self.stage2(x)
         x = self.stage3(x)
-        x = self.stage4(x)
         return self.classifier(self.adaptive_pool(x))
 
 
@@ -87,8 +82,7 @@ class PredictionRequest(BaseModel):
 LAYERS = [
     ("stem", "Kenarlar & çizgiler", "28×28 · 32 filtre"),
     ("stage2", "Basit şekiller", "14×14 · 64 filtre"),
-    ("stage3", "Parça birleşimleri", "7×7 · 96 filtre"),
-    ("stage4", "Nesne ipuçları", "3×3 · 128 filtre"),
+    ("stage3", "Şekil birleşimleri", "7×7 · 128 filtre"),
 ]
 model: CNNModel | None = None
 class_names: list[str] = []
@@ -103,7 +97,7 @@ async def lifespan(_: FastAPI):
         with np.load(DATASET, allow_pickle=False) as dataset:
             class_names = [str(value) for value in dataset["classes"].tolist()]
     else:
-        class_names = ["cat", "dog", "house", "tree", "car", "bicycle", "flower", "sun", "fish", "bird", "apple", "airplane", "cup", "chair", "clock", "umbrella", "moon", "star", "guitar", "face"]
+        class_names = ["apple", "banana", "bicycle", "book", "butterfly", "car", "cat", "chair", "circle", "clock", "cloud", "cup", "envelope", "eyeglasses", "fish", "house", "ladder", "star", "sun", "umbrella"]
     model = CNNModel(len(class_names))
     state = torch.load(WEIGHTS, map_location=DEVICE, weights_only=True)
     model.load_state_dict(state)
@@ -137,7 +131,10 @@ def preprocess(data_url: str) -> torch.Tensor:
         raise HTTPException(status_code=400, detail="Geçerli bir PNG çizimi gönder.") from exc
     # Quick, Draw samples have a dark background and light strokes; match the
     # training pipeline's grayscale conversion, tensor scaling, and normalization.
-    tensor = torch.from_numpy(array).unsqueeze(0).repeat(3, 1, 1)
+    # Match the grayscale training images while compensating for the dark-gray
+    # display background and mint brush used by the canvas UI.
+    array = np.clip((array - 0.07) / 0.79, 0.0, 1.0)
+    tensor = torch.from_numpy(array).unsqueeze(0)
     return ((tensor - 0.5) / 0.5).unsqueeze(0).to(DEVICE)
 
 
@@ -161,7 +158,7 @@ def predict(request: PredictionRequest) -> dict[str, object]:
         getattr(model, name).register_forward_hook(lambda _module, _inputs, output, layer=name: activations.__setitem__(layer, output.detach()))
         for name, _, _ in LAYERS
     ]
-    handles.append(model.classifier.fc1.register_forward_hook(
+    handles.append(model.classifier.relu.register_forward_hook(
         lambda _module, _inputs, output: activations.__setitem__("classifier", output.detach())
     ))
     start = time.perf_counter()
@@ -181,14 +178,16 @@ def predict(request: PredictionRequest) -> dict[str, object]:
     best = predictions[0]
     maps = [feature_payload(activations[key], key, label, shape) for key, label, shape in LAYERS]
     layer_activations: dict[str, list[float]] = {}
-    for name in ("stem", "stage2", "stage3", "stage4"):
+    for name in ("stem", "stage2", "stage3"):
         channels = activations[name][0].mean(dim=(-2, -1))[:8]
         layer_activations[name] = (channels / channels.max().clamp_min(1e-8)).cpu().tolist()
-    dense = torch.sigmoid(activations["classifier"][0, :8]).cpu().tolist()
+    dense_channels = activations["classifier"][0, :8]
+    dense = (dense_channels / dense_channels.max().clamp_min(1e-8)).cpu().tolist()
     return {
         "prediction": best["label"],
         "confidence": best["confidence"],
         "predictions": predictions,
+        "classes": class_names,
         "class_probabilities": probabilities.cpu().tolist(),
         "layer_activations": {**layer_activations, "classifier": dense},
         "feature_maps": maps,
