@@ -31,3 +31,8 @@ npm run dev
 Arayüz `http://localhost:5173`, API ise `http://localhost:8000` adresindedir. API adresini `VITE_API_URL` ortam değişkeniyle değiştirebilirsiniz.
 
 ## Ekran Görüntüleri
+
+<img width="1919" height="1360" alt="Screenshot 2026-12-04 at 21-48-35 Neural Canvas — çiz ve keşfet" src="https://github.com/user-attachments/assets/2d3701a6-2f06-453b-a32c-fe69ffc39429" />
+
+<img width="1919" height="1761" alt="Screenshot 2026-12-04 at 21-48-47 Neural Canvas — çiz ve keşfet" src="https://github.com/user-attachments/assets/cf62853b-d5b7-4aa2-900d-6381cbd2750b" />
+
