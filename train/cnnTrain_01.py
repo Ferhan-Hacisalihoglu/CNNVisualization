@@ -14,7 +14,7 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 BATCH_SIZE = 1024
 LEARNING_RATE = 1e-3
 EPOCHS = 100
-MODEL_PATH = "train/cnn.pth"
+MODEL_PATH = "train/cnn_01.pth"
 
 # Test Accuracy: 93.20%
 
@@ -150,6 +150,7 @@ class CNNModel(nn.Module):
         self.stage3 = ConvStage(64, 128)
 
         self.adaptive_pool = nn.AdaptiveAvgPool2d((7, 7))
+
         self.classifier = Classifier(128 * 7 * 7, 128, num_classes)
 
     def forward(self, x):
@@ -171,9 +172,13 @@ class CNNModel(nn.Module):
 class EarlyStopping:
 
     def __init__(self, patience):
+
         self.patience = patience
+
         self.best_loss = np.inf
+
         self.best_model = None
+        
         self.counter = 0
 
     def __call__(self, loss, model):
